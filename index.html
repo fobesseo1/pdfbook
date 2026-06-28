@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>초경량 사진 PDF 변환기 (새창 열기 버전)</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/heic2any/0.0.4/heic2any.min.js"></script>
+    <style>
+        :root { --bg-color: #f5f7fa; --card-bg: #ffffff; --primary: #4a90e2; --text: #333333; }
+        body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background-color: var(--bg-color); color: var(--text); margin: 0; padding: 15px; }
+        .container { max-width: 600px; margin: 0 auto; }
+        h1 { font-size: 1.4rem; text-align: center; color: #2c3e50; margin-bottom: 20px; }
+        .section { background: var(--card-bg); border-radius: 12px; padding: 15px; margin-bottom: 15px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
+        h2 { font-size: 1.1rem; margin-top: 0; margin-bottom: 10px; border-bottom: 2px solid #f0f0f0; padding-bottom: 5px; }
+        input[type="file"], input[type="text"] { width: 100%; padding: 10px; margin: 8px 0; box-sizing: border-box; border: 1px solid #ddd; border-radius: 6px; font-size: 0.95rem; }
+        button { width: 100%; background-color: var(--primary); color: white; border: none; padding: 12px; font-size: 1rem; border-radius: 6px; cursor: pointer; font-weight: bold; margin-top: 5px; }
+        button:disabled { background-color: #cccccc !important; }
+        .file-list { max-height: 180px; overflow-y: auto; font-size: 0.85rem; background: #fafafa; padding: 8px; border-radius: 6px; margin-top: 8px; margin-bottom: 8px; }
+        .file-item { padding: 4px 0; border-bottom: 1px solid #eee; }
+        .status-monitor { margin-top: 10px; padding: 10px; background: #fff3cd; color: #856404; border-radius: 6px; font-size: 0.9rem; font-weight: bold; text-align: center; display: none; }
+        .download-link-box { margin-top: 15px; display: none; text-align: center; padding: 15px; background: #e8f4fd; border-radius: 8px; border: 1px dashed #4a90e2; }
+        .download-btn { display: inline-block; width: 100%; box-sizing: border-box; background-color: #e74c3c; color: white; padding: 14px; border-radius: 6px; font-weight: bold; font-size: 1.05rem; margin-top: 5px; border: none; cursor: pointer; text-align: center; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>📚 사진 ➔ PDF 초경량 변환기</h1>
+
+    <div class="section">
+        <h2>1. 사진들을 PDF로 변환 (용량 다이어트)</h2>
+        <label><b>📷 변환할 사진 모두 선택 (JPG, PNG, HEIC):</b></label>
+        <input type="file" id="imageInput" multiple accept="image/*,.heic" onchange="handleImageSelection()">
+        <div class="file-list" id="imageList" style="display:none;"></div>
+
+        <input type="text" id="pdfName" value="chapter_1" placeholder="저장할 PDF 파일명 입력" style="margin-top:15px; display:none;">
+        <button id="pdfBtn" onclick="generatePdf()">🖼️ 고압축 PDF 파일 생성하기</button>
+        <div id="statusMonitor" class="status-monitor"></div>
+        
+        <div id="downloadBox" class="download-link-box">
+            <span style="font-weight: bold; color: #2c3e50;">🎉 PDF 변환 가공이 완료되었습니다!</span><br>
+            <span style="font-size: 0.85rem; color: #e74c3c; display:block; margin-top:4px; font-weight: bold;">⚠️ 중요: 아래 버튼을 누르면 새 창으로 PDF가 열립니다.<br>새 창이 뜨면 브라우저 메뉴를 통해 다운로드(저장)해 주세요!</span>
+            <button class="download-btn" onclick="openPdfInNewWindow('main')">👀 새 탭으로 PDF 열어서 저장하기</button>
+        </div>
+    </div>
+
+    <div class="section">
+        <h2>2. 여러 PDF 파일을 하나로 합치기</h2>
+        <label>📂 생성했던 PDF 파일들 선택:</label>
+        <input type="file" id="pdfInput" multiple accept="application/pdf" onchange="handlePdfSelection()">
+        <div class="file-list" id="pdfList" style="display:none;"></div>
+        <input type="text" id="finalPdfName" value="final_ebook" placeholder="최종 합본 PDF 파일명 입력" style="display:none;">
+        <button id="mergeBtn" onclick="mergePdfs()" style="background-color: #2ecc71;">🔗 PDF 파일들 하나로 합치기</button>
+        <div id="mergeStatusMonitor" class="status-monitor"></div>
+        
+        <div id="mergeDownloadBox" class="download-link-box">
+            <span style="font-weight: bold; color: #2c3e50;">🔗 PDF 병합 완료!</span><br>
+            <button class="download-btn" style="background-color: #2ecc71;" onclick="openPdfInNewWindow('merge')">👀 새 탭으로 합본 PDF 열어서 저장하기</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    let finalActiveImages = [];
+    let selectedPdfs = [];
+    let mainPdfUrl = null;
+    let mergePdfUrl = null;
+
+    function handleImageSelection() {
+        const input = document.getElementById('imageInput');
+        const listDiv = document.getElementById('imageList');
+        if (!input.files || input.files.length === 0) { finalActiveImages = []; return; }
+
+        finalActiveImages = Array.from(input.files).sort((a, b) => a.lastModified - b.lastModified);
+        
+        listDiv.innerHTML = '<strong>선택된 이미지 목록 (시간순 정렬됨):</strong>';
+        listDiv.style.display = 'block';
+        finalActiveImages.forEach((file, idx) => {
+            listDiv.innerHTML += `<div class="file-item">${idx + 1}. ${file.name} (${(file.size/1024/1024).toFixed(1)}MB)</div>`;
+        });
+    }
+
+    function loadImageElement(url) {
+        return new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve(img);
+            img.onerror = (e) => reject(e);
+            img.src = url;
+        });
+    }
+
+    function resizeAndCompressImage(imgEl, maxDimension = 1200) {
+        return new Promise((resolve) => {
+            const canvas = document.createElement('canvas');
+            let width = imgEl.width;
+            let height = imgEl.height;
+
+            if (width > maxDimension || height > maxDimension) {
+                if (width > height) {
+                    height *= maxDimension / width;
+                    width = maxDimension;
+                } else {
+                    width *= maxDimension / height;
+                    height = maxDimension;
+                }
+            }
+
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(imgEl, 0, 0, width, height);
+
+            const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.65);
+            
+            const resultImg = new Image();
+            resultImg.onload = () => resolve({ img: resultImg, w: width, h: height });
+            resultImg.src = compressedDataUrl;
+        });
+    }
+
+    async function generatePdf() {
+        if (finalActiveImages.length === 0) return alert("선택된 사진이 없습니다.");
+        const monitor = document.getElementById('statusMonitor');
+        const downloadBox = document.getElementById('downloadBox');
+        const btn = document.getElementById('pdfBtn');
+        
+        btn.disabled = true;
+        monitor.style.display = 'block';
+        downloadBox.style.display = 'none';
+
+        if (mainPdfUrl) { URL.revokeObjectURL(mainPdfUrl); mainPdfUrl = null; }
+
+        try {
+            const { jsPDF } = window.jspdf;
+            const pdf = new jsPDF('p', 'mm', 'a4');
+            const pageWidth = pdf.internal.pageSize.getWidth();
+            const pageHeight = pdf.internal.pageSize.getHeight();
+
+            for (let i = 0; i < finalActiveImages.length; i++) {
+                monitor.innerText = `⏳ 사진 용량 줄이는 중... (${i + 1} / ${finalActiveImages.length})`;
+                let file = finalActiveImages[i];
+                
+                if (file.name.toLowerCase().endsWith('.heic')) {
+                    const convertedBlob = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.6 });
+                    file = new File([convertedBlob], file.name.replace(/\.heic/i, '.jpg'), { type: 'image/jpeg' });
+                }
+
+                const blobUrl = URL.createObjectURL(file);
+                const rawImgEl = await loadImageElement(blobUrl);
+
+                const { img: compressedImg, w: imgWidth, h: imgHeight } = await resizeAndCompressImage(rawImgEl, 1200);
+
+                const imgRatio = imgWidth / imgHeight;
+                const pageRatio = pageWidth / pageHeight;
+
+                let printWidth = pageWidth;
+                let printHeight = pageHeight;
+                let xOffset = 0;
+                let yOffset = 0;
+
+                if (imgRatio > pageRatio) {
+                    printHeight = pageWidth / imgRatio;
+                    yOffset = (pageHeight - printHeight) / 2;
+                } else {
+                    printWidth = pageHeight * imgRatio;
+                    xOffset = (pageWidth - printWidth) / 2;
+                }
+
+                if (i > 0) pdf.addPage();
+                pdf.addImage(compressedImg, 'JPEG', xOffset, yOffset, printWidth, printHeight, undefined, 'FAST');
+                URL.revokeObjectURL(blobUrl);
+            }
+
+            const pdfBlob = pdf.output('blob');
+            mainPdfUrl = URL.createObjectURL(pdfBlob);
+            
+            downloadBox.style.display = 'block';
+            monitor.innerText = "✅ 가공 완료! 아래 빨간색 버튼을 눌러 새 탭에서 확인하세요.";
+        } catch (error) {
+            console.error(error);
+            alert("변환 실패: " + error.message);
+            monitor.innerText = "❌ 오류 발생";
+        } finally { btn.disabled = false; }
+    }
+
+    // CodePen의 iframe 격리를 깨고 새 창으로 뷰어를 열어 수동 다운로드 유도
+    function openPdfInNewWindow(mode) {
+        const targetUrl = (mode === 'main') ? mainPdfUrl : mergePdfUrl;
+        if (!targetUrl) {
+            alert("PDF 데이터가 준비되지 않았습니다.");
+            return;
+        }
+        window.open(targetUrl, '_blank');
+    }
+
+    function handlePdfSelection() {
+        const input = document.getElementById('pdfInput');
+        const listDiv = document.getElementById('pdfList');
+        if (input.files.length === 0) return;
+        selectedPdfs = Array.from(input.files).sort((a, b) => a.name.localeCompare(b.name));
+        listDiv.innerHTML = '<strong>합쳐질 순서:</strong>'; listDiv.style.display = 'block';
+        selectedPdfs.forEach((file, index) => {
+            const item = document.createElement('div'); item.className = 'file-item';
+            item.innerText = `${index + 1}. ${file.name}`; listDiv.appendChild(item);
+        });
+    }
+
+    async function mergePdfs() {
+        if (selectedPdfs.length === 0) return alert("선택된 PDF가 없습니다.");
+        const monitor = document.getElementById('mergeStatusMonitor');
+        const downloadBox = document.getElementById('mergeDownloadBox');
+        
+        monitor.style.display = 'block';
+        downloadBox.style.display = 'none';
+
+        if (mergePdfUrl) { URL.revokeObjectURL(mergePdfUrl); mergePdfUrl = null; }
+        
+        try {
+            const { PDFDocument } = PDFLib; 
+            const mergedPdf = await PDFDocument.create();
+            for (let i = 0; i < selectedPdfs.length; i++) {
+                monitor.innerText = `⏳ PDF 병합 중... (${i + 1}/${selectedPdfs.length})`;
+                const arrayBuffer = await selectedPdfs[i].arrayBuffer();
+                const srcPdf = await PDFDocument.load(arrayBuffer);
+                const copiedPages = await mergedPdf.copyPages(srcPdf, srcPdf.getPageIndices());
+                copiedPages.forEach((page) => mergedPdf.addPage(page));
+            }
+            
+            const bytes = await mergedPdf.save();
+            const blob = new Blob([bytes], { type: 'application/pdf' });
+            mergePdfUrl = URL.createObjectURL(blob);
+            
+            downloadBox.style.display = 'block';
+            monitor.innerText = "✅ 합본 완성! 아래 초록색 버튼을 눌러 새 탭에서 확인하세요.";
+        } catch (e) { alert("병합 실패: " + e.message); monitor.innerText = "❌ 오류"; }
+    }
+</script>
+</body>
+</html>
