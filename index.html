@@ -117,7 +117,12 @@ async function decodeToSource(arrayBuffer, isHeic) {
     if (typeof libheif === 'undefined') {
         throw new Error(self.__libheifLoadError ? ('HEIC 디코더 로드 실패: ' + self.__libheifLoadError.message) : 'HEIC 디코더를 사용할 수 없습니다.');
     }
-    const decoder = new libheif.HeifDecoder();
+    // libheif는 곧바로 쓸 수 있는 객체가 아니라 호출해야 하는 팩토리 함수임 (버전에 따라 동기 반환 또는 Promise 반환 모두 가능해서 Promise.resolve로 감싸서 처리)
+    if (!self.__libheifModulePromise) {
+        self.__libheifModulePromise = Promise.resolve(libheif());
+    }
+    const libheifModule = await self.__libheifModulePromise;
+    const decoder = new libheifModule.HeifDecoder();
     const images = decoder.decode(new Uint8Array(arrayBuffer));
     if (!images || images.length === 0) throw new Error('HEIC 디코딩 결과가 없습니다.');
     const image = images[0];
