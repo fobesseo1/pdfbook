@@ -3,10 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>초경량 사진 PDF 변환기 (이름 변경 저장 버전)</title>
+    <title>초경량 사진 PDF 변환기 (병렬 처리 버전)</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/heic2any/0.0.4/heic2any.min.js"></script>
     <style>
         :root { --bg-color: #f5f7fa; --card-bg: #ffffff; --primary: #4a90e2; --text: #333333; }
         body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background-color: var(--bg-color); color: var(--text); margin: 0; padding: 15px; }
@@ -36,12 +35,12 @@
         <input type="file" id="imageInput" multiple accept="image/*,.heic,.heif" onchange="handleImageSelection()">
         <div class="file-list" id="imageList" style="display:none;"></div>
 
-        <button id="pdfBtn" onclick="generatePdf()">🖼️ 고압축 PDF 파일 생성하기</button>
+        <button id="pdfBtn" onclick="generatePdf()">🖼️ 고압축 PDF 파일 생성하기 (병렬)</button>
         <div id="statusMonitor" class="status-monitor"></div>
 
         <div id="downloadBox" class="download-link-box">
             <span style="font-weight: bold; color: #2c3e50;">🎉 PDF 변환 가공이 완료되었습니다!</span><br>
-            <span class="hint">버튼을 누르면 저장할 파일명을 먼저 물어본 뒤 저장을 진행합니다.</span>
+            <span class="hint">자동으로 저장 창이 뜨지 않았다면 아래 버튼을 눌러 다시 시도해 주세요.</span>
             <button class="download-btn" onclick="savePdf('main')">💾 이름 정하고 저장하기</button>
         </div>
     </div>
@@ -56,7 +55,7 @@
 
         <div id="mergeDownloadBox" class="download-link-box">
             <span style="font-weight: bold; color: #2c3e50;">🔗 PDF 병합 완료!</span><br>
-            <span class="hint">버튼을 누르면 저장할 파일명을 먼저 물어본 뒤 저장을 진행합니다.</span>
+            <span class="hint">자동으로 저장 창이 뜨지 않았다면 아래 버튼을 눌러 다시 시도해 주세요.</span>
             <button class="download-btn" style="background-color: #2ecc71;" onclick="savePdf('merge')">💾 이름 정하고 저장하기</button>
         </div>
     </div>
@@ -86,81 +85,88 @@
         });
     }
 
-    function loadImageElement(url) {
-        return new Promise((resolve, reject) => {
-            const img = new Image();
-            img.onload = () => resolve(img);
-            img.onerror = (e) => reject(e);
-            img.src = url;
-        });
+    // ------------------------------------------------------------------
+    // Web Worker에서 실행될 코드를 문자열로 생성.
+    // - createImageBitmap을 먼저 시도 (JPG/PNG는 항상 성공, Safari는 HEIC도 여기서 성공 = 가장 빠른 경로)
+    // - 그래도 실패하고 HEIC인 경우에만 libheif-js(WASM)로 직접 디코딩 (Chromium 계열 폴백)
+    // - 디코딩된 소스는 OffscreenCanvas에서 바로 리사이즈 + JPEG 인코딩까지 끝내서 메인 스레드로 전달
+    //   (기존 heic2any 방식처럼 "JPEG로 만들었다가 다시 <img>로 로드해서 또 디코딩"하는 이중 디코딩이 없음)
+    // ------------------------------------------------------------------
+    function buildHeicWorkerCode(needsLibheif) {
+        const libheifImport = needsLibheif
+            ? "try { importScripts('https://cdn.jsdelivr.net/npm/libheif-js@1.19.8/libheif-wasm/libheif-bundle.js'); } catch (e) { self.__libheifLoadError = e; }"
+            : "";
+
+        return `
+${libheifImport}
+
+async function decodeToSource(arrayBuffer, isHeic) {
+    try {
+        const blob = new Blob([arrayBuffer]);
+        const bmp = await createImageBitmap(blob);
+        return { source: bmp, width: bmp.width, height: bmp.height };
+    } catch (err) {
+        if (!isHeic) throw err;
     }
 
-    // HEIC 파일을 heic2any 없이 브라우저가 직접 디코딩할 수 있는지 먼저 시도.
-    // Safari(iOS/macOS)는 HEIC를 OS 레벨에서 지원하므로 이 경로가 성공하면 훨씬 빠름.
-    // 실패하면 null을 반환해서 heic2any 변환으로 폴백하도록 함.
-    function tryNativeHeicDecode(file) {
-        return new Promise((resolve) => {
-            const url = URL.createObjectURL(file);
-            const img = new Image();
-            let settled = false;
-
-            const finish = (result) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                resolve(result);
-            };
-
-            const timer = setTimeout(() => {
-                URL.revokeObjectURL(url);
-                finish(null);
-            }, 4000);
-
-            img.onload = () => {
-                // 일부 브라우저는 로드 자체는 "성공"으로 처리하지만 실제로는 빈 이미지를 반환하는 경우가 있어
-                // 가로/세로 값이 정상적으로 잡혔는지 확인 후에만 성공으로 간주함
-                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                    finish({ img, url });
-                } else {
-                    URL.revokeObjectURL(url);
-                    finish(null);
-                }
-            };
-            img.onerror = () => {
-                URL.revokeObjectURL(url);
-                finish(null);
-            };
-            img.src = url;
-        });
+    if (typeof libheif === 'undefined') {
+        throw new Error(self.__libheifLoadError ? ('HEIC 디코더 로드 실패: ' + self.__libheifLoadError.message) : 'HEIC 디코더를 사용할 수 없습니다.');
     }
+    const decoder = new libheif.HeifDecoder();
+    const images = decoder.decode(new Uint8Array(arrayBuffer));
+    if (!images || images.length === 0) throw new Error('HEIC 디코딩 결과가 없습니다.');
+    const image = images[0];
+    const width = image.get_width();
+    const height = image.get_height();
+    const imgData = new ImageData(width, height);
+    await new Promise((resolve, reject) => {
+        image.display(imgData, (displayData) => {
+            if (!displayData) reject(new Error('HEIC 프레임 디코딩 실패'));
+            else resolve();
+        });
+    });
+    const srcCanvas = new OffscreenCanvas(width, height);
+    srcCanvas.getContext('2d').putImageData(imgData, 0, 0);
+    return { source: srcCanvas, width, height };
+}
 
-    function resizeAndCompressImage(imgEl, maxDimension = 1200) {
-        return new Promise((resolve) => {
-            const canvas = document.createElement('canvas');
-            let width = imgEl.naturalWidth || imgEl.width;
-            let height = imgEl.naturalHeight || imgEl.height;
+self.onmessage = async (e) => {
+    const { id, arrayBuffer, isHeic, maxDimension, quality } = e.data;
+    try {
+        const { source, width, height } = await decodeToSource(arrayBuffer, isHeic);
 
-            if (width > maxDimension || height > maxDimension) {
-                if (width > height) {
-                    height *= maxDimension / width;
-                    width = maxDimension;
-                } else {
-                    width *= maxDimension / height;
-                    height = maxDimension;
-                }
+        let targetW = width, targetH = height;
+        if (targetW > maxDimension || targetH > maxDimension) {
+            if (targetW > targetH) {
+                targetH = Math.round(targetH * (maxDimension / targetW));
+                targetW = maxDimension;
+            } else {
+                targetW = Math.round(targetW * (maxDimension / targetH));
+                targetH = maxDimension;
             }
+        }
 
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(imgEl, 0, 0, width, height);
+        const outCanvas = new OffscreenCanvas(targetW, targetH);
+        const outCtx = outCanvas.getContext('2d');
+        outCtx.drawImage(source, 0, 0, targetW, targetH);
 
-            const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.65);
+        const outBlob = await outCanvas.convertToBlob({ type: 'image/jpeg', quality });
+        const outBuffer = await outBlob.arrayBuffer();
 
-            const resultImg = new Image();
-            resultImg.onload = () => resolve({ img: resultImg, w: width, h: height });
-            resultImg.src = compressedDataUrl;
-        });
+        self.postMessage({ id, ok: true, buffer: outBuffer, width: targetW, height: targetH }, [outBuffer]);
+    } catch (err) {
+        self.postMessage({ id, ok: false, error: (err && err.message) ? err.message : String(err) });
+    }
+};
+`;
+    }
+
+    function createWorkerFromSource(sourceCode) {
+        const blob = new Blob([sourceCode], { type: 'application/javascript' });
+        const url = URL.createObjectURL(blob);
+        const worker = new Worker(url);
+        worker.__blobUrl = url;
+        return worker;
     }
 
     async function generatePdf() {
@@ -176,67 +182,110 @@
         if (mainPdfUrl) { URL.revokeObjectURL(mainPdfUrl); mainPdfUrl = null; }
         mainPdfBlob = null;
 
+        const total = finalActiveImages.length;
+        const results = new Array(total);
+        let workers = [];
+
         try {
+            if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') {
+                throw new Error('이 브라우저는 병렬 처리(Web Worker/OffscreenCanvas)를 지원하지 않습니다. 최신 브라우저에서 시도해 주세요.');
+            }
+
+            const needsLibheif = finalActiveImages.some(f => /\.(heic|heif)$/i.test(f.name));
+            const workerCode = buildHeicWorkerCode(needsLibheif);
+
+            const poolSize = Math.max(1, Math.min(navigator.hardwareConcurrency || 2, 3));
+            monitor.innerText = `⏳ ${poolSize}개 작업을 동시에 처리합니다... (0/${total})`;
+
+            for (let w = 0; w < poolSize; w++) workers.push(createWorkerFromSource(workerCode));
+
+            let nextIndex = 0;
+            let completed = 0;
+
+            const runWorker = (worker) => new Promise((resolveWorker) => {
+                async function assignNext() {
+                    if (nextIndex >= total) { resolveWorker(); return; }
+                    const i = nextIndex++;
+                    const file = finalActiveImages[i];
+                    try {
+                        const isHeic = /\.(heic|heif)$/i.test(file.name);
+                        const buf = await file.arrayBuffer();
+
+                        worker.onmessage = (e) => {
+                            const data = e.data;
+                            if (data.ok) {
+                                results[i] = { buffer: data.buffer, width: data.width, height: data.height };
+                            } else {
+                                results[i] = { error: data.error };
+                                console.warn(`이미지 처리 실패 (${file.name}):`, data.error);
+                            }
+                            completed++;
+                            monitor.innerText = `⏳ 병렬 처리 중... (${completed}/${total})`;
+                            assignNext();
+                        };
+                        worker.onerror = (err) => {
+                            results[i] = { error: (err && err.message) || 'Worker 오류' };
+                            completed++;
+                            monitor.innerText = `⏳ 병렬 처리 중... (${completed}/${total})`;
+                            assignNext();
+                        };
+
+                        worker.postMessage({ id: i, arrayBuffer: buf, isHeic, maxDimension: 1200, quality: 0.65 }, [buf]);
+                    } catch (err) {
+                        results[i] = { error: (err && err.message) || String(err) };
+                        completed++;
+                        monitor.innerText = `⏳ 병렬 처리 중... (${completed}/${total})`;
+                        assignNext();
+                    }
+                }
+                assignNext();
+            });
+
+            await Promise.all(workers.map(runWorker));
+            workers.forEach(w => { w.terminate(); if (w.__blobUrl) URL.revokeObjectURL(w.__blobUrl); });
+            workers = [];
+
             const { jsPDF } = window.jspdf;
             const pdf = new jsPDF('p', 'mm', 'a4');
             const pageWidth = pdf.internal.pageSize.getWidth();
             const pageHeight = pdf.internal.pageSize.getHeight();
-            const total = finalActiveImages.length;
+
+            let addedPages = 0;
+            let failedCount = 0;
 
             for (let i = 0; i < total; i++) {
-                let file = finalActiveImages[i];
-                let rawImgEl = null;
-                let sourceBlobUrl = null;
-                const isHeic = /\.(heic|heif)$/i.test(file.name);
+                const r = results[i];
+                if (!r || r.error) { failedCount++; continue; }
 
-                if (isHeic) {
-                    monitor.innerText = `⏳ HEIC 파일 확인 중... (${i + 1}/${total})`;
-                    const nativeResult = await tryNativeHeicDecode(file);
+                try {
+                    const imgBytes = new Uint8Array(r.buffer);
+                    const imgRatio = r.width / r.height;
+                    const pageRatio = pageWidth / pageHeight;
 
-                    if (nativeResult) {
-                        // 네이티브 디코딩 성공 - heic2any 변환 단계를 완전히 건너뜀
-                        rawImgEl = nativeResult.img;
-                        sourceBlobUrl = nativeResult.url;
-                        monitor.innerText = `⚡ 네이티브 디코딩 성공 - 빠르게 처리 중... (${i + 1}/${total})`;
+                    let printWidth = pageWidth;
+                    let printHeight = pageHeight;
+                    let xOffset = 0;
+                    let yOffset = 0;
+
+                    if (imgRatio > pageRatio) {
+                        printHeight = pageWidth / imgRatio;
+                        yOffset = (pageHeight - printHeight) / 2;
                     } else {
-                        // 네이티브 디코딩 불가 브라우저 - heic2any로 폴백
-                        monitor.innerText = `🔄 HEIC 변환 중 (호환 모드, 시간이 더 걸릴 수 있음)... (${i + 1}/${total})`;
-                        const convertedBlob = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.6 });
-                        const convertedFile = new File(
-                            [convertedBlob],
-                            file.name.replace(/\.(heic|heif)$/i, '.jpg'),
-                            { type: 'image/jpeg' }
-                        );
-                        sourceBlobUrl = URL.createObjectURL(convertedFile);
-                        rawImgEl = await loadImageElement(sourceBlobUrl);
+                        printWidth = pageHeight * imgRatio;
+                        xOffset = (pageWidth - printWidth) / 2;
                     }
-                } else {
-                    monitor.innerText = `⏳ 사진 용량 줄이는 중... (${i + 1}/${total})`;
-                    sourceBlobUrl = URL.createObjectURL(file);
-                    rawImgEl = await loadImageElement(sourceBlobUrl);
+
+                    if (addedPages > 0) pdf.addPage();
+                    pdf.addImage(imgBytes, 'JPEG', xOffset, yOffset, printWidth, printHeight, undefined, 'FAST');
+                    addedPages++;
+                } catch (addErr) {
+                    console.warn(`PDF 페이지 추가 실패 (index ${i}):`, addErr);
+                    failedCount++;
                 }
+            }
 
-                const { img: compressedImg, w: imgWidth, h: imgHeight } = await resizeAndCompressImage(rawImgEl, 1200);
-
-                const imgRatio = imgWidth / imgHeight;
-                const pageRatio = pageWidth / pageHeight;
-
-                let printWidth = pageWidth;
-                let printHeight = pageHeight;
-                let xOffset = 0;
-                let yOffset = 0;
-
-                if (imgRatio > pageRatio) {
-                    printHeight = pageWidth / imgRatio;
-                    yOffset = (pageHeight - printHeight) / 2;
-                } else {
-                    printWidth = pageHeight * imgRatio;
-                    xOffset = (pageWidth - printWidth) / 2;
-                }
-
-                if (i > 0) pdf.addPage();
-                pdf.addImage(compressedImg, 'JPEG', xOffset, yOffset, printWidth, printHeight, undefined, 'FAST');
-                if (sourceBlobUrl) URL.revokeObjectURL(sourceBlobUrl);
+            if (addedPages === 0) {
+                throw new Error('처리 가능한 이미지가 없습니다.');
             }
 
             const pdfBlob = pdf.output('blob');
@@ -244,18 +293,22 @@
             mainPdfUrl = URL.createObjectURL(pdfBlob);
 
             downloadBox.style.display = 'block';
-            monitor.innerText = "✅ 가공 완료! 아래 버튼을 눌러 이름을 정하고 저장하세요.";
+            monitor.innerText = failedCount > 0
+                ? `✅ 가공 완료 (${failedCount}장 실패, 제외됨)! 저장 창을 띄웁니다...`
+                : "✅ 가공 완료! 저장 창을 띄웁니다...";
+
+            await savePdf('main');
         } catch (error) {
             console.error(error);
             alert("변환 실패: " + error.message);
             monitor.innerText = "❌ 오류 발생";
-        } finally { btn.disabled = false; }
+        } finally {
+            workers.forEach(w => { try { w.terminate(); if (w.__blobUrl) URL.revokeObjectURL(w.__blobUrl); } catch (e) {} });
+            btn.disabled = false;
+        }
     }
 
     // 변환/병합 완료 후 이름을 물어보고, 지원 가능한 가장 좋은 방식으로 저장을 시도함.
-    // 1순위: File System Access API (진짜 "다른 이름으로 저장" 창)
-    // 2순위: <a download> 방식
-    // 3순위: 새 탭 열기 (수동 저장 안내)
     async function savePdf(mode) {
         const blob = (mode === 'main') ? mainPdfBlob : mergePdfBlob;
         const url = (mode === 'main') ? mainPdfUrl : mergePdfUrl;
@@ -267,12 +320,11 @@
         }
 
         let fileName = prompt("저장할 파일명을 입력하세요 (확장자 제외):", defaultName);
-        if (fileName === null) return; // 사용자가 취소함 - 저장 진행하지 않음
+        if (fileName === null) return;
         fileName = fileName.trim();
         if (!fileName) fileName = defaultName;
         if (!fileName.toLowerCase().endsWith('.pdf')) fileName += '.pdf';
 
-        // 1순위: File System Access API
         if (window.showSaveFilePicker) {
             try {
                 const handle = await window.showSaveFilePicker({
@@ -284,12 +336,11 @@
                 await writable.close();
                 return;
             } catch (err) {
-                if (err && err.name === 'AbortError') return; // 사용자가 저장 창에서 취소함
+                if (err && err.name === 'AbortError') return;
                 console.warn('File System Access API 저장 실패, 대체 방식으로 시도합니다.', err);
             }
         }
 
-        // 2순위: <a download> 방식
         try {
             const a = document.createElement('a');
             a.href = url;
@@ -302,7 +353,6 @@
             console.warn('다운로드 링크 방식 실패, 새 탭 방식으로 전환합니다.', err);
         }
 
-        // 3순위: 새 탭 열기 (최종 폴백)
         window.open(url, '_blank');
         alert(`새 탭에서 PDF가 열립니다.\n브라우저 메뉴에서 "다른 이름으로 저장"을 눌러 "${fileName}" 이름으로 저장해 주세요.`);
     }
@@ -347,7 +397,9 @@
             mergePdfUrl = URL.createObjectURL(blob);
 
             downloadBox.style.display = 'block';
-            monitor.innerText = "✅ 합본 완성! 아래 버튼을 눌러 이름을 정하고 저장하세요.";
+            monitor.innerText = "✅ 합본 완성! 저장 창을 띄웁니다...";
+
+            await savePdf('merge');
         } catch (e) { alert("병합 실패: " + e.message); monitor.innerText = "❌ 오류"; }
     }
 </script>
