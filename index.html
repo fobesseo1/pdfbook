@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>초경량 사진 PDF 변환기 (새창 열기 버전)</title>
+    <title>초경량 사진 PDF 변환기 (이름 변경 저장 버전)</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/heic2any/0.0.4/heic2any.min.js"></script>
@@ -22,6 +22,7 @@
         .status-monitor { margin-top: 10px; padding: 10px; background: #fff3cd; color: #856404; border-radius: 6px; font-size: 0.9rem; font-weight: bold; text-align: center; display: none; }
         .download-link-box { margin-top: 15px; display: none; text-align: center; padding: 15px; background: #e8f4fd; border-radius: 8px; border: 1px dashed #4a90e2; }
         .download-btn { display: inline-block; width: 100%; box-sizing: border-box; background-color: #e74c3c; color: white; padding: 14px; border-radius: 6px; font-weight: bold; font-size: 1.05rem; margin-top: 5px; border: none; cursor: pointer; text-align: center; }
+        .hint { font-size: 0.78rem; color: #888; margin-top: 6px; }
     </style>
 </head>
 <body>
@@ -32,17 +33,16 @@
     <div class="section">
         <h2>1. 사진들을 PDF로 변환 (용량 다이어트)</h2>
         <label><b>📷 변환할 사진 모두 선택 (JPG, PNG, HEIC):</b></label>
-        <input type="file" id="imageInput" multiple accept="image/*,.heic" onchange="handleImageSelection()">
+        <input type="file" id="imageInput" multiple accept="image/*,.heic,.heif" onchange="handleImageSelection()">
         <div class="file-list" id="imageList" style="display:none;"></div>
 
-        <input type="text" id="pdfName" value="chapter_1" placeholder="저장할 PDF 파일명 입력" style="margin-top:15px; display:none;">
         <button id="pdfBtn" onclick="generatePdf()">🖼️ 고압축 PDF 파일 생성하기</button>
         <div id="statusMonitor" class="status-monitor"></div>
-        
+
         <div id="downloadBox" class="download-link-box">
             <span style="font-weight: bold; color: #2c3e50;">🎉 PDF 변환 가공이 완료되었습니다!</span><br>
-            <span style="font-size: 0.85rem; color: #e74c3c; display:block; margin-top:4px; font-weight: bold;">⚠️ 중요: 아래 버튼을 누르면 새 창으로 PDF가 열립니다.<br>새 창이 뜨면 브라우저 메뉴를 통해 다운로드(저장)해 주세요!</span>
-            <button class="download-btn" onclick="openPdfInNewWindow('main')">👀 새 탭으로 PDF 열어서 저장하기</button>
+            <span class="hint">버튼을 누르면 저장할 파일명을 먼저 물어본 뒤 저장을 진행합니다.</span>
+            <button class="download-btn" onclick="savePdf('main')">💾 이름 정하고 저장하기</button>
         </div>
     </div>
 
@@ -51,13 +51,13 @@
         <label>📂 생성했던 PDF 파일들 선택:</label>
         <input type="file" id="pdfInput" multiple accept="application/pdf" onchange="handlePdfSelection()">
         <div class="file-list" id="pdfList" style="display:none;"></div>
-        <input type="text" id="finalPdfName" value="final_ebook" placeholder="최종 합본 PDF 파일명 입력" style="display:none;">
         <button id="mergeBtn" onclick="mergePdfs()" style="background-color: #2ecc71;">🔗 PDF 파일들 하나로 합치기</button>
         <div id="mergeStatusMonitor" class="status-monitor"></div>
-        
+
         <div id="mergeDownloadBox" class="download-link-box">
             <span style="font-weight: bold; color: #2c3e50;">🔗 PDF 병합 완료!</span><br>
-            <button class="download-btn" style="background-color: #2ecc71;" onclick="openPdfInNewWindow('merge')">👀 새 탭으로 합본 PDF 열어서 저장하기</button>
+            <span class="hint">버튼을 누르면 저장할 파일명을 먼저 물어본 뒤 저장을 진행합니다.</span>
+            <button class="download-btn" style="background-color: #2ecc71;" onclick="savePdf('merge')">💾 이름 정하고 저장하기</button>
         </div>
     </div>
 </div>
@@ -65,8 +65,12 @@
 <script>
     let finalActiveImages = [];
     let selectedPdfs = [];
+
+    // main = 섹션1 변환 결과, merge = 섹션2 병합 결과
     let mainPdfUrl = null;
+    let mainPdfBlob = null;
     let mergePdfUrl = null;
+    let mergePdfBlob = null;
 
     function handleImageSelection() {
         const input = document.getElementById('imageInput');
@@ -74,7 +78,7 @@
         if (!input.files || input.files.length === 0) { finalActiveImages = []; return; }
 
         finalActiveImages = Array.from(input.files).sort((a, b) => a.lastModified - b.lastModified);
-        
+
         listDiv.innerHTML = '<strong>선택된 이미지 목록 (시간순 정렬됨):</strong>';
         listDiv.style.display = 'block';
         finalActiveImages.forEach((file, idx) => {
@@ -91,11 +95,50 @@
         });
     }
 
+    // HEIC 파일을 heic2any 없이 브라우저가 직접 디코딩할 수 있는지 먼저 시도.
+    // Safari(iOS/macOS)는 HEIC를 OS 레벨에서 지원하므로 이 경로가 성공하면 훨씬 빠름.
+    // 실패하면 null을 반환해서 heic2any 변환으로 폴백하도록 함.
+    function tryNativeHeicDecode(file) {
+        return new Promise((resolve) => {
+            const url = URL.createObjectURL(file);
+            const img = new Image();
+            let settled = false;
+
+            const finish = (result) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(result);
+            };
+
+            const timer = setTimeout(() => {
+                URL.revokeObjectURL(url);
+                finish(null);
+            }, 4000);
+
+            img.onload = () => {
+                // 일부 브라우저는 로드 자체는 "성공"으로 처리하지만 실제로는 빈 이미지를 반환하는 경우가 있어
+                // 가로/세로 값이 정상적으로 잡혔는지 확인 후에만 성공으로 간주함
+                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    finish({ img, url });
+                } else {
+                    URL.revokeObjectURL(url);
+                    finish(null);
+                }
+            };
+            img.onerror = () => {
+                URL.revokeObjectURL(url);
+                finish(null);
+            };
+            img.src = url;
+        });
+    }
+
     function resizeAndCompressImage(imgEl, maxDimension = 1200) {
         return new Promise((resolve) => {
             const canvas = document.createElement('canvas');
-            let width = imgEl.width;
-            let height = imgEl.height;
+            let width = imgEl.naturalWidth || imgEl.width;
+            let height = imgEl.naturalHeight || imgEl.height;
 
             if (width > maxDimension || height > maxDimension) {
                 if (width > height) {
@@ -113,7 +156,7 @@
             ctx.drawImage(imgEl, 0, 0, width, height);
 
             const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.65);
-            
+
             const resultImg = new Image();
             resultImg.onload = () => resolve({ img: resultImg, w: width, h: height });
             resultImg.src = compressedDataUrl;
@@ -125,30 +168,53 @@
         const monitor = document.getElementById('statusMonitor');
         const downloadBox = document.getElementById('downloadBox');
         const btn = document.getElementById('pdfBtn');
-        
+
         btn.disabled = true;
         monitor.style.display = 'block';
         downloadBox.style.display = 'none';
 
         if (mainPdfUrl) { URL.revokeObjectURL(mainPdfUrl); mainPdfUrl = null; }
+        mainPdfBlob = null;
 
         try {
             const { jsPDF } = window.jspdf;
             const pdf = new jsPDF('p', 'mm', 'a4');
             const pageWidth = pdf.internal.pageSize.getWidth();
             const pageHeight = pdf.internal.pageSize.getHeight();
+            const total = finalActiveImages.length;
 
-            for (let i = 0; i < finalActiveImages.length; i++) {
-                monitor.innerText = `⏳ 사진 용량 줄이는 중... (${i + 1} / ${finalActiveImages.length})`;
+            for (let i = 0; i < total; i++) {
                 let file = finalActiveImages[i];
-                
-                if (file.name.toLowerCase().endsWith('.heic')) {
-                    const convertedBlob = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.6 });
-                    file = new File([convertedBlob], file.name.replace(/\.heic/i, '.jpg'), { type: 'image/jpeg' });
-                }
+                let rawImgEl = null;
+                let sourceBlobUrl = null;
+                const isHeic = /\.(heic|heif)$/i.test(file.name);
 
-                const blobUrl = URL.createObjectURL(file);
-                const rawImgEl = await loadImageElement(blobUrl);
+                if (isHeic) {
+                    monitor.innerText = `⏳ HEIC 파일 확인 중... (${i + 1}/${total})`;
+                    const nativeResult = await tryNativeHeicDecode(file);
+
+                    if (nativeResult) {
+                        // 네이티브 디코딩 성공 - heic2any 변환 단계를 완전히 건너뜀
+                        rawImgEl = nativeResult.img;
+                        sourceBlobUrl = nativeResult.url;
+                        monitor.innerText = `⚡ 네이티브 디코딩 성공 - 빠르게 처리 중... (${i + 1}/${total})`;
+                    } else {
+                        // 네이티브 디코딩 불가 브라우저 - heic2any로 폴백
+                        monitor.innerText = `🔄 HEIC 변환 중 (호환 모드, 시간이 더 걸릴 수 있음)... (${i + 1}/${total})`;
+                        const convertedBlob = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.6 });
+                        const convertedFile = new File(
+                            [convertedBlob],
+                            file.name.replace(/\.(heic|heif)$/i, '.jpg'),
+                            { type: 'image/jpeg' }
+                        );
+                        sourceBlobUrl = URL.createObjectURL(convertedFile);
+                        rawImgEl = await loadImageElement(sourceBlobUrl);
+                    }
+                } else {
+                    monitor.innerText = `⏳ 사진 용량 줄이는 중... (${i + 1}/${total})`;
+                    sourceBlobUrl = URL.createObjectURL(file);
+                    rawImgEl = await loadImageElement(sourceBlobUrl);
+                }
 
                 const { img: compressedImg, w: imgWidth, h: imgHeight } = await resizeAndCompressImage(rawImgEl, 1200);
 
@@ -170,14 +236,15 @@
 
                 if (i > 0) pdf.addPage();
                 pdf.addImage(compressedImg, 'JPEG', xOffset, yOffset, printWidth, printHeight, undefined, 'FAST');
-                URL.revokeObjectURL(blobUrl);
+                if (sourceBlobUrl) URL.revokeObjectURL(sourceBlobUrl);
             }
 
             const pdfBlob = pdf.output('blob');
+            mainPdfBlob = pdfBlob;
             mainPdfUrl = URL.createObjectURL(pdfBlob);
-            
+
             downloadBox.style.display = 'block';
-            monitor.innerText = "✅ 가공 완료! 아래 빨간색 버튼을 눌러 새 탭에서 확인하세요.";
+            monitor.innerText = "✅ 가공 완료! 아래 버튼을 눌러 이름을 정하고 저장하세요.";
         } catch (error) {
             console.error(error);
             alert("변환 실패: " + error.message);
@@ -185,14 +252,59 @@
         } finally { btn.disabled = false; }
     }
 
-    // CodePen의 iframe 격리를 깨고 새 창으로 뷰어를 열어 수동 다운로드 유도
-    function openPdfInNewWindow(mode) {
-        const targetUrl = (mode === 'main') ? mainPdfUrl : mergePdfUrl;
-        if (!targetUrl) {
+    // 변환/병합 완료 후 이름을 물어보고, 지원 가능한 가장 좋은 방식으로 저장을 시도함.
+    // 1순위: File System Access API (진짜 "다른 이름으로 저장" 창)
+    // 2순위: <a download> 방식
+    // 3순위: 새 탭 열기 (수동 저장 안내)
+    async function savePdf(mode) {
+        const blob = (mode === 'main') ? mainPdfBlob : mergePdfBlob;
+        const url = (mode === 'main') ? mainPdfUrl : mergePdfUrl;
+        const defaultName = (mode === 'main') ? 'chapter_1' : 'final_ebook';
+
+        if (!blob || !url) {
             alert("PDF 데이터가 준비되지 않았습니다.");
             return;
         }
-        window.open(targetUrl, '_blank');
+
+        let fileName = prompt("저장할 파일명을 입력하세요 (확장자 제외):", defaultName);
+        if (fileName === null) return; // 사용자가 취소함 - 저장 진행하지 않음
+        fileName = fileName.trim();
+        if (!fileName) fileName = defaultName;
+        if (!fileName.toLowerCase().endsWith('.pdf')) fileName += '.pdf';
+
+        // 1순위: File System Access API
+        if (window.showSaveFilePicker) {
+            try {
+                const handle = await window.showSaveFilePicker({
+                    suggestedName: fileName,
+                    types: [{ description: 'PDF 파일', accept: { 'application/pdf': ['.pdf'] } }]
+                });
+                const writable = await handle.createWritable();
+                await writable.write(blob);
+                await writable.close();
+                return;
+            } catch (err) {
+                if (err && err.name === 'AbortError') return; // 사용자가 저장 창에서 취소함
+                console.warn('File System Access API 저장 실패, 대체 방식으로 시도합니다.', err);
+            }
+        }
+
+        // 2순위: <a download> 방식
+        try {
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = fileName;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            return;
+        } catch (err) {
+            console.warn('다운로드 링크 방식 실패, 새 탭 방식으로 전환합니다.', err);
+        }
+
+        // 3순위: 새 탭 열기 (최종 폴백)
+        window.open(url, '_blank');
+        alert(`새 탭에서 PDF가 열립니다.\n브라우저 메뉴에서 "다른 이름으로 저장"을 눌러 "${fileName}" 이름으로 저장해 주세요.`);
     }
 
     function handlePdfSelection() {
@@ -211,14 +323,15 @@
         if (selectedPdfs.length === 0) return alert("선택된 PDF가 없습니다.");
         const monitor = document.getElementById('mergeStatusMonitor');
         const downloadBox = document.getElementById('mergeDownloadBox');
-        
+
         monitor.style.display = 'block';
         downloadBox.style.display = 'none';
 
         if (mergePdfUrl) { URL.revokeObjectURL(mergePdfUrl); mergePdfUrl = null; }
-        
+        mergePdfBlob = null;
+
         try {
-            const { PDFDocument } = PDFLib; 
+            const { PDFDocument } = PDFLib;
             const mergedPdf = await PDFDocument.create();
             for (let i = 0; i < selectedPdfs.length; i++) {
                 monitor.innerText = `⏳ PDF 병합 중... (${i + 1}/${selectedPdfs.length})`;
@@ -227,13 +340,14 @@
                 const copiedPages = await mergedPdf.copyPages(srcPdf, srcPdf.getPageIndices());
                 copiedPages.forEach((page) => mergedPdf.addPage(page));
             }
-            
+
             const bytes = await mergedPdf.save();
             const blob = new Blob([bytes], { type: 'application/pdf' });
+            mergePdfBlob = blob;
             mergePdfUrl = URL.createObjectURL(blob);
-            
+
             downloadBox.style.display = 'block';
-            monitor.innerText = "✅ 합본 완성! 아래 초록색 버튼을 눌러 새 탭에서 확인하세요.";
+            monitor.innerText = "✅ 합본 완성! 아래 버튼을 눌러 이름을 정하고 저장하세요.";
         } catch (e) { alert("병합 실패: " + e.message); monitor.innerText = "❌ 오류"; }
     }
 </script>
